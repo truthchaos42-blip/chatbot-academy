@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Chatbot Academy</string>
+    <string name="voice_input_content_description">Dictate message with voice</string>
+    <string name="voice_input_prompt_default">Speak your message or prompt…</string>
+    <string name="voice_input_unavailable">Speech recognition is not available on this device.</string>
+    <string name="token_counter_content_description">Estimated message token usage</string>
+    <string name="jargon_glossary_button_desc">Open plain-English AI glossary</string>
+    <string name="read_aloud_start_desc">Read lesson aloud</string>
+    <string name="read_aloud_stop_desc">Stop reading aloud</string>
+    <string name="read_aloud_unavailable">Text-to-speech is not available on this device.</string>
+</resources>

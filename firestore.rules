@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all paths unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidWorkspaceConfig(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.botMode is string && (data.botMode == 'rule' || data.botMode == 'llm') &&
+        data.liveGeminiEnabled is bool &&
+        data.systemPrompt is string && data.systemPrompt.size() <= 6000 &&
+        data.personaIndex is int && data.personaIndex >= 0 && data.personaIndex <= 20 &&
+        data.temperature is number && data.temperature >= 0.0 && data.temperature <= 1.0 &&
+        data.topP is number && data.topP >= 0.0 && data.topP <= 1.0 &&
+        data.frequencyPenalty is number && data.frequencyPenalty >= -2.0 && data.frequencyPenalty <= 2.0 &&
+        data.presencePenalty is number && data.presencePenalty >= -2.0 && data.presencePenalty <= 2.0 &&
+        data.searchMethod is string && (data.searchMethod == 'exact' || data.searchMethod == 'embeddings') &&
+        data.kbNotes is string && data.kbNotes.size() <= 40000 &&
+        data.notesPresetIndex is int && data.notesPresetIndex >= 0 && data.notesPresetIndex <= 20 &&
+        data.calcToolEnabled is bool &&
+        data.clockToolEnabled is bool &&
+        data.completedModules is list && data.completedModules.size() <= 10 &&
+          (data.completedModules.size() == 0 || data.completedModules[0] is string) &&
+        data.evalScore is int && data.evalScore >= 0 && data.evalScore <= 4 &&
+        data.quizAnswers is list && data.quizAnswers.size() <= 10 &&
+          (data.quizAnswers.size() == 0 || data.quizAnswers[0] is int);
+    }
+
+    function isValidCustomRule(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.keywords is list && data.keywords.size() >= 1 && data.keywords.size() <= 10 &&
+          data.keywords[0] is string && data.keywords[0].size() >= 1 && data.keywords[0].size() <= 60 &&
+        data.reply is string && data.reply.size() >= 1 && data.reply.size() <= 500;
+    }
+
+    function isValidKnowledgeSource(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.sourceType is string &&
+          (data.sourceType == 'TXT' || data.sourceType == 'PDF' || data.sourceType == 'DOCX' || data.sourceType == 'URL') &&
+        data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 1000 &&
+        data.extractedContent is string && data.extractedContent.size() >= 1 && data.extractedContent.size() <= 30000 &&
+        data.lineCount is int && data.lineCount >= 0 && data.lineCount <= 2000 &&
+        data.enabled is bool;
+    }
+
+    // --- COLLECTION 1: USER WORKSPACE CONFIGURATION & PROGRESS ---
+    match /users/{userId}/workspace/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(docId) &&
+        incoming().keys().hasAll([
+          'userId', 'botMode', 'liveGeminiEnabled', 'systemPrompt', 'personaIndex',
+          'temperature', 'topP', 'frequencyPenalty', 'presencePenalty',
+          'searchMethod', 'kbNotes', 'notesPresetIndex',
+          'calcToolEnabled', 'clockToolEnabled',
+          'completedModules', 'evalScore', 'quizAnswers',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'botMode', 'liveGeminiEnabled', 'systemPrompt', 'personaIndex',
+          'temperature', 'topP', 'frequencyPenalty', 'presencePenalty',
+          'searchMethod', 'kbNotes', 'notesPresetIndex',
+          'calcToolEnabled', 'clockToolEnabled',
+          'completedModules', 'evalScore', 'quizAnswers',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        isValidWorkspaceConfig(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(docId) &&
+        isValidWorkspaceConfig(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'botMode', 'liveGeminiEnabled', 'systemPrompt', 'personaIndex',
+          'temperature', 'topP', 'frequencyPenalty', 'presencePenalty',
+          'searchMethod', 'kbNotes', 'notesPresetIndex',
+          'calcToolEnabled', 'clockToolEnabled',
+          'completedModules', 'evalScore', 'quizAnswers',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    // --- COLLECTION 2: USER CUSTOM KEYWORD RULES ---
+    match /users/{userId}/custom_rules/{ruleId} {
+      allow get: if isOwner(userId) && isValidId(ruleId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(ruleId) &&
+        incoming().keys().hasAll(['userId', 'keywords', 'reply', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'keywords', 'reply', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        isValidCustomRule(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(ruleId) &&
+        isValidCustomRule(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['keywords', 'reply', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(ruleId);
+    }
+
+    // --- COLLECTION 3: USER INGESTED KNOWLEDGE BASE SOURCES (TXT, PDF, DOCX, URL) ---
+    match /users/{userId}/kb_sources/{sourceId} {
+      allow get: if isOwner(userId) && isValidId(sourceId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(sourceId) &&
+        incoming().keys().hasAll([
+          'userId', 'title', 'sourceType', 'origin',
+          'extractedContent', 'lineCount', 'enabled',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'sourceType', 'origin',
+          'extractedContent', 'lineCount', 'enabled',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        isValidKnowledgeSource(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(sourceId) &&
+        isValidKnowledgeSource(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'extractedContent', 'lineCount', 'enabled', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(sourceId);
+    }
+  }
+}
